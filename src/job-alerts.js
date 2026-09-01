@@ -26,6 +26,7 @@ const telegramTest = args.has("--telegram-test");
 const loop = args.has("--loop");
 const collectOnly = args.has("--collect-only");
 const listAll = args.has("--list-all");
+const largeSummary = args.has("--large-summary");
 const summaryYesterday = args.has("--summary-yesterday");
 const summaryToday = args.has("--summary-today");
 const summaryMode = summaryYesterday || summaryToday;
@@ -34,6 +35,7 @@ await loadEnv();
 
 const minScore = Number(process.env.JOB_ALERTS_MIN_SCORE || 60);
 const dailySummaryScore = Number(process.env.JOB_ALERTS_DAILY_SUMMARY_SCORE || 50);
+const largeSummaryScore = Number(process.env.JOB_ALERTS_LARGE_SUMMARY_SCORE || 70);
 
 const JOB_PATTERN = new RegExp([
   "\\ucc44\\uc6a9",
@@ -61,7 +63,7 @@ if (telegramTest) {
 
 if (!telegramTest) {
 do {
-  await runOnce({ collectOnly, listAll, summaryYesterday, summaryToday, summaryMode });
+  await runOnce({ collectOnly, listAll, largeSummary, summaryYesterday, summaryToday, summaryMode });
   if (!loop) break;
   const base = Number(process.env.JOB_ALERTS_INTERVAL_SECONDS || 10800);
   const jitter = Math.floor(Math.random() * Number(process.env.JOB_ALERTS_JITTER_SECONDS || 600));
@@ -164,7 +166,36 @@ async function runOnce(options = {}) {
     }
   }
 
-  const alertCandidates = options.collectOnly || options.summaryMode || options.listAll ? [] : Object.values(db.jobs)
+  if (options.largeSummary) {
+    const largeJobs = dedupeJobs(detectedJobs)
+      .filter((job) => isLargeCompanyJob(job))
+      .filter((job) => !isRecruitingAgencyNoise(job))
+      .filter((job) => hasLargeSummaryRoleFit(job))
+      .filter((job) => job.score >= largeSummaryScore)
+      .sort((a, b) => {
+        if (b.score !== a.score) return b.score - a.score;
+        return String(a.company).localeCompare(String(b.company), "ko-KR");
+      });
+    const refinedLargeJobs = await refineWithLLM(largeJobs);
+    const messages = formatLargeSummaryMessages(
+      refinedLargeJobs.filter((job) => job.llmRelevant !== false),
+      errors,
+      detectedJobs.length
+    );
+    if (dryRun) {
+      console.log(messages.join("\n\n---\n\n"));
+    } else if (!hasTelegramConfig()) {
+      console.log(messages.join("\n\n---\n\n"));
+      console.log("Telegram/GitHub relay config is missing.");
+    } else {
+      for (const message of messages) {
+        await sendTelegram(message);
+        await sleep(1000);
+      }
+    }
+  }
+
+  const alertCandidates = options.collectOnly || options.summaryMode || options.listAll || options.largeSummary ? [] : Object.values(db.jobs)
     .filter((job) => job.lastSeenAt === runStartedAt && !job.notifiedAt && job.status !== "llm-rejected")
     .filter((job) => job.score >= minScore)
     .sort((a, b) => b.score - a.score)
@@ -248,6 +279,7 @@ async function runOnce(options = {}) {
     : options.summaryToday ? "summary-today"
     : options.collectOnly ? "collect-only"
     : options.listAll ? "list-all"
+    : options.largeSummary ? "large-summary"
     : "immediate-alert";
 
   db.runs.unshift({
@@ -358,11 +390,12 @@ async function fetchText(url) {
 
 function extractJobCandidates(html, target) {
   const isAggregator = isAggregatorSource(target.source || target.company);
+  const embedded = extractEmbeddedJobCandidates(html, target);
 
   // For aggregator sites, try structured HTML parsing first
   if (isAggregator) {
     const structured = extractStructuredCards(html, target);
-    if (structured.length > 0) return structured;
+    if (structured.length > 0) return dedupeCandidates([...structured, ...embedded]);
   }
 
   const cleanText = htmlToText(html);
@@ -371,7 +404,7 @@ function extractJobCandidates(html, target) {
     .map((line) => normalizeWhitespace(line))
     .filter((line) => line.length >= 2 && line.length <= 220);
 
-  return allLines
+  const textCandidates = allLines
     .map((line, idx) => {
       if (line.length < 8) return null;
       if (!JOB_PATTERN.test(line)) return null;
@@ -396,6 +429,8 @@ function extractJobCandidates(html, target) {
     })
     .filter(Boolean)
     .slice(0, 80);
+
+  return dedupeCandidates([...embedded, ...textCandidates]).slice(0, 120);
 }
 
 function extractStructuredCards(html, target) {
@@ -426,6 +461,48 @@ function extractStructuredCards(html, target) {
       targetTier: target.tier || 3,
       targetFixedCompany: false
     }));
+}
+
+function extractEmbeddedJobCandidates(html, target) {
+  const candidates = [];
+  const scripts = [
+    ...html.matchAll(/<script[^>]*type=["']application\/json["'][^>]*>([\s\S]*?)<\/script>/gi),
+    ...html.matchAll(/<script[^>]*id=["']__NEXT_DATA__["'][^>]*>([\s\S]*?)<\/script>/gi)
+  ].map((m) => m[1]);
+
+  for (const m of html.matchAll(/self\.__next_f\.push\(\s*(\[[\s\S]*?\])\s*\)/g)) {
+    scripts.push(m[1]);
+  }
+
+  for (const raw of scripts) {
+    const text = decodeHtml(raw).trim();
+    if (!text || text.length < 20) continue;
+    try {
+      const data = JSON.parse(text);
+      for (const posting of findJobPostings(data)) {
+        const title = guessTitle(String(posting.title || "").trim());
+        if (!title || title.length < 5 || isNoiseLine(title) || !JOB_PATTERN.test(title)) continue;
+        const company = posting.company && !isGenericCompanyLabel(posting.company)
+          ? posting.company
+          : inferCompanyName(title, target);
+        if (!company) continue;
+        candidates.push({
+          company,
+          source: target.source || target.company,
+          url: target.url,
+          title,
+          snippet: title,
+          targetTags: target.tags || [],
+          targetTier: target.tier || 3,
+          targetFixedCompany: Boolean(target.fixedCompany)
+        });
+      }
+    } catch {
+      // Non-JSON scripts are ignored.
+    }
+  }
+
+  return dedupeCandidates(candidates);
 }
 
 function extractClassText(html, className) {
@@ -528,11 +605,22 @@ function parseRememberCards(html) {
 function findJobPostings(obj, depth = 0) {
   if (depth > 6 || !obj || typeof obj !== "object") return [];
   const results = [];
-  if (obj.company && obj.title && typeof obj.company === "string") {
+  if (obj.company && obj.title && typeof obj.company === "string" && typeof obj.title === "string") {
     results.push({ company: obj.company, title: obj.title });
   }
   if (obj.companyName && obj.positionName) {
     results.push({ company: obj.companyName, title: obj.positionName });
+  }
+  if (obj.companyName && obj.title) {
+    results.push({ company: obj.companyName, title: obj.title });
+  }
+  const title = obj.jobTitle || obj.recruitTitle || obj.noticeTitle || obj.positionTitle;
+  if (typeof title === "string") {
+    const company = obj.companyName || obj.company || obj.corpName || obj.organizationName;
+    if (typeof company === "string") results.push({ company, title });
+  }
+  if (typeof obj.title === "string" && typeof obj.name === "string" && JOB_PATTERN.test(obj.title)) {
+    results.push({ company: obj.name, title: obj.title });
   }
   for (const val of Object.values(obj)) {
     if (Array.isArray(val)) {
@@ -542,6 +630,28 @@ function findJobPostings(obj, depth = 0) {
     }
   }
   return results;
+}
+
+function decodeHtml(text) {
+  return text
+    .replace(/&quot;/g, '"')
+    .replace(/&#34;/g, '"')
+    .replace(/&#x22;/gi, '"')
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">");
+}
+
+function dedupeCandidates(candidates) {
+  const seen = new Set();
+  const result = [];
+  for (const candidate of candidates) {
+    const key = `${candidate.company}|${candidate.title}|${candidate.url}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(candidate);
+  }
+  return result;
 }
 
 function findCompanyInContext(lines, titleIdx) {
@@ -699,6 +809,11 @@ function scoreJob(candidate, keywordConfig) {
   };
 }
 
+function isLargeCompanyCandidate(candidate) {
+  const haystack = `${candidate.company} ${candidate.source} ${candidate.title || ""}`;
+  return /대기업|그룹사|계열사|삼성|Samsung|SK텔레콤|SKT|SK C&C|SK플래닛|LG|KT|현대|Hyundai|기아|Kia|CJ|롯데|Lotte|신세계|Shinsegae|NAVER|네이버|카카오|Kakao|쿠팡|Coupang|토스|Toss|11Street|11번가|신한|Shinhan|하나|Hana|KB금융|한화|Hanwha|우아한|Baemin|야놀자|Yanolja|무신사|Musinsa|당근|Daangn|컬리|Kurly/i.test(haystack);
+}
+
 const JOB_INTEREST_PROFILE = `사용자는 사업기획, 상품기획, 제휴/파트너십, Business Development, Growth PM,
 구독/멤버십/플랫폼/B2B/B2BC 도메인의 "경력직" 포지션에 관심이 있다.
 신입/인턴/계약직/영업·상담/개발자·디자이너 직군, 그리고 회사 소개·채용 안내·이용약관 같은
@@ -803,7 +918,11 @@ function isNoiseLine(line) {
     /(개인정보|처리방침|Copyright|©|로그인|회원가입|FAQ|Q&A)/i,
     /(게시될 예정|현황을 확인|채용공고 보러가기|지원하러 가기)/i,
     /(\uafc0\ud301|\uc778\ud130\ubdf0|\ube0c\ub79c\ub4dc|\ud06c\ub9ac\uc5d0\uc774\ud130|\ube14\ub85c\uadf8|\uc11c\ub9c9)/i,
+    /(진행중인 채용공고가 없습니다|관심 채용 공고|관심공고|채용공고 목록|오늘의 .*채용|채용서류반환청구)/i,
+    /(인재채용 .*사이트|선택한 국가의 인재채용|신세계 채용시스템|경력사항 \(\d+\))/i,
+    /(Take a look into our daily lives|Hyundai Motor Company Careers)/i,
     /^(Jobs|Culture|Benefits|Work Space|Login|FAQ|Introduction)$/i,
+    /^(LG Careers|SK Careers|Jobs < SK Careers|Samsung Careers|기업 서비스)$/i,
     /^(Business Development|Corporate Development|Partner Growth Support)$/i
   ];
   return noisePatterns.some((pattern) => pattern.test(line));
@@ -816,6 +935,30 @@ function dedupeJobs(jobs) {
     if (!existing || job.score > existing.score) byId.set(job.id, job);
   }
   return [...byId.values()];
+}
+
+function isLargeCompanyJob(job) {
+  const companySource = `${job.company} ${job.source}`;
+  const title = String(job.title || "");
+  if (isNoiseLine(title)) return false;
+  const majorCompanyPattern = /삼성|Samsung|SK텔레콤|SKT|SK C&C|SK플래닛|LG|KT|현대|Hyundai|기아|Kia|CJ|롯데|Lotte|신세계|Shinsegae|NAVER|네이버|카카오|Kakao|쿠팡|Coupang|토스|Toss|11Street|11번가|신한|Shinhan|하나|Hana|KB금융|한화|Hanwha|우아한|Baemin|야놀자|Yanolja|무신사|Musinsa|당근|Daangn|컬리|Kurly/i;
+  if (majorCompanyPattern.test(`${companySource} ${title}`)) return true;
+  if (/대기업|그룹사|계열사/i.test(title) && /사업|서비스|상품|제휴|전략|기획|CRM|마케팅|PM|PO|Growth|Business/i.test(title)) return true;
+  return false;
+}
+
+function isRecruitingAgencyNoise(job) {
+  const company = String(job.company || "");
+  const title = String(job.title || "");
+  if (/서치|헤드헌|파트너스|컨설팅|커리어|인재|리크루트|잡|HR|써치|Search|Recruit/i.test(company)) {
+    return !/삼성|SK|LG|KT|현대|기아|CJ|롯데|신세계|네이버|카카오|쿠팡|토스|신한|하나|KB|한화|대기업|그룹사|계열사/i.test(title);
+  }
+  return false;
+}
+
+function hasLargeSummaryRoleFit(job) {
+  const haystack = `${job.title} ${job.snippet || ""}`;
+  return /사업기획|상품기획|서비스기획|플랫폼기획|서비스운영|사업개발|Business Planning|Business Strategy|Business Development|제휴|파트너십|파트너|신사업|신규사업|Growth|PM|PO|전략|사업전략|전략기획|구독|멤버십|플랫폼|B2B|B2BC|콘텐츠|커머스|핀테크|데이터 분석|CRM|마케팅기획|캠페인|프로모션/i.test(haystack);
 }
 
 function stableId(text) {
@@ -869,6 +1012,48 @@ function formatListMessages(jobs, errors) {
 
   chunks.push(current.join("\n").slice(0, 3900));
   return chunks;
+}
+
+function formatLargeSummaryMessages(jobs, errors, detected) {
+  const now = formatKstDateTime(new Date().toISOString());
+  const header = [
+    `[대기업 경력직 스캔] ${now}`,
+    `대기업 후보 ${jobs.length}건 / 전체 감지 ${detected}건`
+  ];
+  const visibleJobs = jobs.slice(0, 40);
+  const chunks = [];
+  let current = [];
+
+  for (const [i, job] of visibleJobs.entries()) {
+    const sourceLine = job.source && job.source !== job.company ? ` (${job.source})` : "";
+    const block = [
+      `${i + 1}. ${job.company}${sourceLine}`,
+      `   ${job.title}`,
+      `   점수 ${job.score} / 키워드 ${job.matchedKeywords?.slice(0, 8).join(", ") || "-"}`,
+      `   ${job.url}`,
+      ""
+    ];
+
+    if ([...current, ...block].join("\n").length > 3200 && current.length > 0) {
+      chunks.push(current);
+      current = [];
+    }
+    current.push(...block);
+  }
+  if (current.length > 0) chunks.push(current);
+  if (chunks.length === 0) chunks.push(["조건에 맞는 대기업 경력직 후보 없음"]);
+
+  const footer = [];
+  if (jobs.length > visibleJobs.length) footer.push(`외 ${jobs.length - visibleJobs.length}건 생략`);
+  if (errors.length > 0) footer.push(`수집 실패: ${errors.length}개 사이트`);
+  if (footer.length > 0) chunks[chunks.length - 1].push("", ...footer);
+
+  return chunks.map((chunk, index) => [
+    `${header[0]} (${index + 1}/${chunks.length})`,
+    header[1],
+    "",
+    ...chunk
+  ].join("\n").slice(0, 3900));
 }
 
 function formatTelegramMessage(jobs, errors) {
