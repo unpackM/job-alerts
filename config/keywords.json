@@ -38,7 +38,11 @@
     { "keyword": "\ucea0\ud398\uc778", "score": 16 },
     { "keyword": "\ud504\ub85c\ubaa8\uc158", "score": 16 },
     { "keyword": "\uacbd\ub825", "score": 14 },
-    { "keyword": "\uc218\uc2dc\ucc44\uc6a9", "score": 12 }
+    { "keyword": "\uc218\uc2dc\ucc44\uc6a9", "score": 12 },
+    { "keyword": "그로스", "score": 26 },
+    { "keyword": "리텐션", "score": 28 },
+    { "keyword": "고객경험", "score": 18 },
+    { "keyword": "라이프사이클", "score": 24 }
   ],
   "exclude": [
     { "keyword": "\uc2e0\uc785", "score": -35 },

@@ -30,6 +30,7 @@ const largeSummary = args.has("--large-summary");
 const summaryYesterday = args.has("--summary-yesterday");
 const summaryToday = args.has("--summary-today");
 const summaryMode = summaryYesterday || summaryToday;
+const checkSources = process.argv.find((arg) => arg.startsWith("--check-sources="))?.split("=").slice(1).join("=") || "";
 
 await loadEnv();
 
@@ -79,11 +80,13 @@ async function runOnce(options = {}) {
   const runStartedAt = new Date().toISOString();
   const detectedJobs = [];
   const errors = [];
+  const sourceChecks = [];
   const requestDelayMs = Number(process.env.JOB_ALERTS_REQUEST_DELAY_MS || 900);
   const sameHostDelayMs = Number(process.env.JOB_ALERTS_SAME_HOST_DELAY_MS || 8000);
   const lastRequestAtByHost = new Map();
 
   for (const [index, target] of targets.entries()) {
+    if (checkSources && !`${target.source || target.company} ${target.company}`.toLowerCase().includes(checkSources.toLowerCase())) continue;
     // A flat inter-request delay was enough for ~6 same-domain hits, but adding
     // 2 more Saramin targets (8 total) got every single one timed out — Saramin's
     // WAF reads "same host, back-to-back" as a scrape burst regardless of gap
@@ -110,6 +113,14 @@ async function runOnce(options = {}) {
     try {
       const html = await fetchText(target.url);
       const candidates = extractJobCandidates(html, target);
+      if (checkSources) {
+        sourceChecks.push({
+          target: target.company,
+          candidates: candidates.length,
+          qualified: candidates.filter((candidate) => scoreJob(candidate, keywords).score >= dailySummaryScore).length,
+          examples: candidates.slice(0, 3).map(({ company, title, url }) => ({ company, title, url }))
+        });
+      }
       for (const candidate of candidates) {
         const job = scoreJob(candidate, keywords);
         if (job.score >= dailySummaryScore) {
@@ -125,17 +136,32 @@ async function runOnce(options = {}) {
     }
   }
 
+  if (checkSources) {
+    console.log(JSON.stringify({ filter: checkSources, targets: sourceChecks.length + errors.length, sources: sourceChecks, errors }, null, 2));
+    return;
+  }
+
   const newJobs = [];
+  const priorCatchJobs = new Map();
+  for (const prior of Object.values(db.jobs)) {
+    if (!/^Catch(?:\b|\s*-)/i.test(prior.source || "")) continue;
+    const key = `${normalizeWhitespace(prior.company).toLowerCase()}|${normalizeWhitespace(prior.title).toLowerCase()}`;
+    const existing = priorCatchJobs.get(key);
+    if (!existing || (prior.notifiedAt && !existing.notifiedAt)) priorCatchJobs.set(key, prior);
+  }
   for (const job of dedupeJobs(detectedJobs)) {
     if (!db.jobs[job.id]) {
+      const prior = job.source === "Catch"
+        ? priorCatchJobs.get(`${normalizeWhitespace(job.company).toLowerCase()}|${normalizeWhitespace(job.title).toLowerCase()}`)
+        : null;
       db.jobs[job.id] = {
         ...job,
-        status: "new",
-        firstDetectedAt: runStartedAt,
+        status: prior?.status || "new",
+        firstDetectedAt: prior?.firstDetectedAt || runStartedAt,
         lastSeenAt: runStartedAt,
-        notifiedAt: null
+        notifiedAt: prior?.notifiedAt || null
       };
-      newJobs.push(db.jobs[job.id]);
+      if (!prior) newJobs.push(db.jobs[job.id]);
     } else {
       db.jobs[job.id].company = job.company;
       db.jobs[job.id].title = job.title;
@@ -396,6 +422,7 @@ function extractJobCandidates(html, target) {
   if (isAggregator) {
     const structured = extractStructuredCards(html, target);
     if (structured.length > 0) return dedupeCandidates([...structured, ...embedded]);
+    if (/catch/i.test(target.source || target.company || "")) return embedded;
   }
 
   const cleanText = htmlToText(html);
@@ -451,16 +478,26 @@ function extractStructuredCards(html, target) {
     .filter((p) => p.company && p.title && p.title.length >= 5)
     .filter((p) => !isGenericCompanyLabel(p.company))
     .filter((p) => !isNoiseLine(p.title))
+    .filter((p) => !/catch/i.test(source) || isPortfolioCatchPosting(p))
+    .filter((p) => !target.companyPattern || new RegExp(target.companyPattern, "i").test(p.company))
     .map((p) => ({
       company: p.company,
       source: target.source || target.company,
-      url: target.url,
+      url: p.url || target.url,
       title: guessTitle(p.title),
-      snippet: p.title,
+      snippet: p.snippet || p.title,
       targetTags: target.tags || [],
       targetTier: target.tier || 3,
-      targetFixedCompany: false
+      targetCompanyVerified: Boolean(target.companyPattern)
     }));
+}
+
+function isPortfolioCatchPosting(posting) {
+  const title = String(posting.title || "");
+  if (/인턴|계약직|파견직/i.test(title)) return false;
+  if (/신입/i.test(title) && !/경력|시니어|Senior/i.test(title)) return false;
+  if (/보안엔지니어|소프트웨어 엔지니어|Software Engineer|Developer|Product Designer|UI\/UX 디자이너/i.test(title)) return false;
+  return /사업\s*기획|상품\s*기획|서비스\s*기획|플랫폼\s*기획|경영\s*기획|전략\s*기획|사업\s*개발|사업\s*전략|제휴|파트너|멤버십|구독|그로스|CRM|리텐션|고객경험|라이프사이클|마케팅|캠페인|프로모션|콘텐츠\s*기획|Growth|Business Planning|Business Strategy|Business Development|\bPM\b|\bPO\b/i.test(title);
 }
 
 function extractEmbeddedJobCandidates(html, target) {
@@ -542,11 +579,13 @@ function parseSaraminCards(html) {
 
 function parseCatchCards(html) {
   const cards = [];
-  const re = /class="[^"]*(?:company[-_]?name|corp[-_]?name|company)[^"]*"[^>]*>([\s\S]{0,300}?)(?=<\/(?:strong|a|span|p|div)>)[\s\S]{0,1000}?class="[^"]*(?:job[-_]?tit|position[-_]?name|job[-_]?title|title)[^"]*"[^>]*>([\s\S]{0,300}?)(?=<\/(?:h[1-6]|a|p|div)>)/gi;
+  const re = /<a\b([^>]*href="[^"]*\/NCS\/RecruitInfoDetails\/[^" ]+"[^>]*)>([\s\S]*?)<\/a>/gi;
   for (const m of html.matchAll(re)) {
-    const company = htmlToText(m[1]).replace(/\s+/g, " ").trim();
-    const title = htmlToText(m[2]).replace(/\s+/g, " ").trim();
-    if (company && title) cards.push({ company, title });
+    const href = m[1].match(/href="([^"]+)"/i)?.[1];
+    const company = htmlToText(m[2].match(/class="[^"]*\bt1\b[^\"]*"[^>]*>([\s\S]*?)<\/span>/i)?.[1] || "").replace(/\s+/g, " ").trim();
+    const title = htmlToText(m[2].match(/class="[^"]*\bname\b[^\"]*"[^>]*>([\s\S]*?)<\/span>/i)?.[1] || "").replace(/\s+/g, " ").trim();
+    const category = htmlToText(m[2].match(/class="[^"]*\bt3_1\b[^\"]*"[^>]*>([\s\S]*?)<\/span>/i)?.[1] || "").replace(/\s+/g, " ").trim();
+    if (company && title && href) cards.push({ company, title, snippet: `${title} ${category}`.trim(), url: new URL(decodeHtml(href), "https://www.catch.co.kr").href });
   }
   return cards;
 }
@@ -771,7 +810,7 @@ function scoreJob(candidate, keywordConfig) {
 
   if (candidate.targetTier === 1) score += 25;
   if (candidate.targetTier === 2) score += 15;
-  const trustCompanySizeTags = candidate.targetTier <= 2 || candidate.targetFixedCompany;
+  const trustCompanySizeTags = !isAggregatorSource(candidate.source) || candidate.targetCompanyVerified;
   if (trustCompanySizeTags && candidate.targetTags.includes("\ub300\uae30\uc5c5")) {
     score += 14;
     matchedKeywords.push("\ub300\uae30\uc5c5");
