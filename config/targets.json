@@ -902,5 +902,97 @@
       "B2B",
       "콘텐츠"
     ]
+  },
+  {
+    "company": "Catch - Subscription Business",
+    "source": "Catch",
+    "tier": 3,
+    "url": "https://www.catch.co.kr/Search/SearchDetail?Menu=6&Keyword=%EA%B5%AC%EB%8F%85",
+    "tags": [
+      "채용플랫폼",
+      "구독",
+      "B2C"
+    ]
+  },
+  {
+    "company": "Catch - B2C Service",
+    "source": "Catch",
+    "tier": 3,
+    "url": "https://www.catch.co.kr/Search/SearchDetail?Menu=6&Keyword=B2C",
+    "tags": [
+      "채용플랫폼",
+      "B2C",
+      "서비스운영"
+    ]
+  },
+  {
+    "company": "Catch - Homepage Operations",
+    "source": "Catch",
+    "tier": 3,
+    "url": "https://www.catch.co.kr/Search/SearchDetail?Menu=6&Keyword=%ED%99%88%ED%8E%98%EC%9D%B4%EC%A7%80",
+    "tags": [
+      "채용플랫폼",
+      "B2C",
+      "홈페이지 운영"
+    ]
+  },
+  {
+    "company": "Catch - Service Operations",
+    "source": "Catch",
+    "tier": 3,
+    "url": "https://www.catch.co.kr/Search/SearchDetail?Menu=6&Keyword=%EC%84%9C%EB%B9%84%EC%8A%A4%20%EC%9A%B4%EC%98%81",
+    "tags": [
+      "채용플랫폼",
+      "B2C",
+      "서비스운영"
+    ]
+  },
+  {
+    "company": "Catch - Business Operations",
+    "source": "Catch",
+    "tier": 3,
+    "url": "https://www.catch.co.kr/Search/SearchDetail?Menu=6&Keyword=%EC%82%AC%EC%97%85%20%EC%9A%B4%EC%98%81",
+    "tags": [
+      "채용플랫폼",
+      "사업운영"
+    ]
+  },
+  {
+    "company": "Catch - TVING",
+    "source": "Catch",
+    "companyPattern": "티빙|TVING",
+    "tier": 2,
+    "url": "https://www.catch.co.kr/Search/SearchDetail?Menu=6&Keyword=%ED%8B%B0%EB%B9%99",
+    "tags": [
+      "채용플랫폼",
+      "대기업",
+      "구독",
+      "콘텐츠"
+    ]
+  },
+  {
+    "company": "Catch - Kurly",
+    "source": "Catch",
+    "companyPattern": "^컬리|^Kurly",
+    "tier": 2,
+    "url": "https://www.catch.co.kr/Search/SearchDetail?Menu=6&Keyword=%EC%BB%AC%EB%A6%AC",
+    "tags": [
+      "채용플랫폼",
+      "구독",
+      "커머스"
+    ]
+  },
+  {
+    "company": "Catch - Kakao Entertainment",
+    "source": "Catch",
+    "companyPattern": "카카오엔터테인먼트|카카오페이지",
+    "tier": 2,
+    "url": "https://www.catch.co.kr/Search/SearchDetail?Menu=6&Keyword=%EC%B9%B4%EC%B9%B4%EC%98%A4%ED%8E%98%EC%9D%B4%EC%A7%80",
+    "tags": [
+      "채용플랫폼",
+      "대기업",
+      "구독",
+      "콘텐츠"
+    ]
   }
 ]

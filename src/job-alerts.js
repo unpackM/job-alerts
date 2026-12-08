@@ -53,7 +53,11 @@ const JOB_PATTERN = new RegExp([
   "\\ud30c\\ud2b8\\ub108",
   "Growth",
   "\\uba64\\ubc84\\uc2ed",
-  "\\uad6c\\ub3c5"
+  "\\uad6c\\ub3c5",
+  "B2C",
+  "Subscription",
+  "\\ud648\\ud398\\uc774\\uc9c0",
+  "\\uc0ac\\uc5c5\\uc6b4\\uc601"
 ].join("|"), "i");
 
 if (telegramTest) {
@@ -497,7 +501,7 @@ function isPortfolioCatchPosting(posting) {
   if (/인턴|계약직|파견직/i.test(title)) return false;
   if (/신입/i.test(title) && !/경력|시니어|Senior/i.test(title)) return false;
   if (/보안엔지니어|소프트웨어 엔지니어|Software Engineer|Developer|Product Designer|UI\/UX 디자이너/i.test(title)) return false;
-  return /사업\s*기획|상품\s*기획|서비스\s*기획|플랫폼\s*기획|경영\s*기획|전략\s*기획|사업\s*개발|사업\s*전략|제휴|파트너|멤버십|구독|그로스|CRM|리텐션|고객경험|라이프사이클|마케팅|캠페인|프로모션|콘텐츠\s*기획|Growth|Business Planning|Business Strategy|Business Development|\bPM\b|\bPO\b/i.test(title);
+  return /사업\s*기획|상품\s*기획|서비스\s*(?:기획|운영)|플랫폼\s*기획|경영\s*기획|전략\s*기획|사업\s*개발|사업\s*전략|사업\s*(?:운영|담당)|서비스\s*사업|홈페이지\s*(?:운영|기획)|웹사이트\s*(?:운영|기획)|사이트\s*운영|웹\s*서비스\s*운영|(?:B2C|D2C).{0,20}(?:사업|서비스|기획|운영|플랫폼)|제휴|파트너|멤버십|구독|정기결제|그로스|CRM|리텐션|고객경험|라이프사이클|마케팅|캠페인|프로모션|콘텐츠\s*기획|Growth|Subscription|Business Planning|Business Strategy|Business Development|Business Operations|Product Manager|\bPM\b|\bPO\b/i.test(title);
 }
 
 function extractEmbeddedJobCandidates(html, target) {
@@ -854,7 +858,9 @@ function isLargeCompanyCandidate(candidate) {
 }
 
 const JOB_INTEREST_PROFILE = `사용자는 사업기획, 상품기획, 제휴/파트너십, Business Development, Growth PM,
-구독/멤버십/플랫폼/B2B/B2BC 도메인의 "경력직" 포지션에 관심이 있다.
+B2C 홈페이지·웹서비스 운영, 구독형 BM·멤버십 사업 운영, 구독 서비스 사업 담당 직무의 "경력직" 포지션에 관심이 있다.
+KT·LGU+ 제휴, 구독 서비스 이용률, CRM, 고객 활성화와 유지 지표를 기획·운영·분석한 경험이 있다.
+단순 전산/인프라/시설 운영은 B2C 서비스 운영으로 보지 않는다.
 신입/인턴/계약직/영업·상담/개발자·디자이너 직군, 그리고 회사 소개·채용 안내·이용약관 같은
 네비게이션 텍스트가 공고 제목으로 잘못 긁힌 경우는 관심 대상이 아니다.`;
 
@@ -997,7 +1003,7 @@ function isRecruitingAgencyNoise(job) {
 
 function hasLargeSummaryRoleFit(job) {
   const haystack = `${job.title} ${job.snippet || ""}`;
-  return /사업기획|상품기획|서비스기획|플랫폼기획|서비스운영|사업개발|Business Planning|Business Strategy|Business Development|제휴|파트너십|파트너|신사업|신규사업|Growth|PM|PO|전략|사업전략|전략기획|구독|멤버십|플랫폼|B2B|B2BC|콘텐츠|커머스|핀테크|데이터 분석|CRM|마케팅기획|캠페인|프로모션/i.test(haystack);
+  return /사업기획|상품기획|서비스기획|플랫폼기획|서비스운영|사업운영|사업개발|홈페이지 운영|웹사이트 운영|사이트운영|B2C|D2C|Subscription|Product Manager|Business Operations|Business Planning|Business Strategy|Business Development|제휴|파트너십|파트너|신사업|신규사업|Growth|PM|PO|전략|사업전략|전략기획|구독|멤버십|플랫폼|B2B|B2BC|콘텐츠|커머스|핀테크|데이터 분석|CRM|마케팅기획|캠페인|프로모션/i.test(haystack);
 }
 
 function stableId(text) {
